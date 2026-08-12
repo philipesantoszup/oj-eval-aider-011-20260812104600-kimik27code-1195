@@ -49,7 +49,9 @@ private:
 			Node *oldR;
 			int oldD;
 		};
-		Snap snaps[4096];
+		// Leftist heap merge path length is O(log n); 128 is plenty.
+		static const int CAPACITY = 128;
+		Snap snaps[CAPACITY];
 		int cnt;
 		Log() : cnt(0) {}
 		void push(Node *n, Node *l, Node *r, int d) {
@@ -69,6 +71,7 @@ private:
 	Node *root;
 	size_t current_size;
 	Compare cmp;
+	Log log;
 
 	static void clear(Node *r) {
 		if (!r) return;
@@ -144,10 +147,10 @@ private:
 	}
 
 public:
-	priority_queue() : root(nullptr), current_size(0), cmp() {}
+	priority_queue() : root(nullptr), current_size(0), cmp(), log() {}
 
 	priority_queue(const priority_queue &other)
-		: root(nullptr), current_size(0), cmp(other.cmp) {
+		: root(nullptr), current_size(0), cmp(other.cmp), log() {
 		root = copyTree(other.root);
 		current_size = other.current_size;
 	}
@@ -161,6 +164,7 @@ public:
 		root = newRoot;
 		current_size = other.current_size;
 		cmp = other.cmp;
+		log.clear();
 		return *this;
 	}
 
@@ -170,8 +174,8 @@ public:
 	}
 
 	void push(const T &e) {
+		log.clear();
 		Node *node = new Node(e);
-		Log log;
 		try {
 			root = merge(root, node, log);
 		} catch (...) {
@@ -185,7 +189,7 @@ public:
 	void pop() {
 		if (empty()) throw container_is_empty();
 		Node *old = root;
-		Log log;
+		log.clear();
 		try {
 			root = merge(root->left, root->right, log);
 		} catch (...) {
@@ -202,7 +206,7 @@ public:
 
 	void merge(priority_queue &other) {
 		if (this == &other) return;
-		Log log;
+		log.clear();
 		try {
 			root = merge(root, other.root, log);
 		} catch (...) {
