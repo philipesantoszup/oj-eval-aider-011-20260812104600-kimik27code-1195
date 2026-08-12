@@ -6,75 +6,213 @@
 #include "exceptions.hpp"
 
 namespace sjtu {
-/**
- * @brief a container like std::priority_queue which is a heap internal.
- * **Exception Safety**: The `Compare` operation might throw exceptions for certain data.
- * In such cases, any ongoing operation should be terminated, and the priority queue should be restored to its original state before the operation began.
- */
+
 template<typename T, class Compare = std::less<T>>
 class priority_queue {
+private:
+	struct Node {
+		T data;
+		Node *left;
+		Node *right;
+		int dist;
+		Node(const T &v) : data(v), left(nullptr), right(nullptr), dist(0) {}
+	};
+
+	template<class U>
+	struct SimpleStack {
+		U *data;
+		size_t cap;
+		size_t sz;
+		SimpleStack() : data(nullptr), cap(0), sz(0) {}
+		~SimpleStack() { delete[] data; }
+		void push(const U &v) {
+			if (sz == cap) grow();
+			data[sz++] = v;
+		}
+		void pop() { --sz; }
+		U & top() { return data[sz - 1]; }
+		bool empty() const { return sz == 0; }
+		void grow() {
+			size_t newcap = cap ? cap * 2 : 64;
+			U *nd = new U[newcap];
+			for (size_t i = 0; i < sz; ++i) nd[i] = data[i];
+			delete[] data;
+			data = nd;
+			cap = newcap;
+		}
+	};
+
+	struct Log {
+		struct Snap {
+			Node *node;
+			Node *oldL;
+			Node *oldR;
+			int oldD;
+		};
+		Snap snaps[4096];
+		int cnt;
+		Log() : cnt(0) {}
+		void push(Node *n, Node *l, Node *r, int d) {
+			snaps[cnt++] = {n, l, r, d};
+		}
+		void rollback() {
+			for (int i = cnt - 1; i >= 0; --i) {
+				snaps[i].node->left = snaps[i].oldL;
+				snaps[i].node->right = snaps[i].oldR;
+				snaps[i].node->dist = snaps[i].oldD;
+			}
+			cnt = 0;
+		}
+		void clear() { cnt = 0; }
+	};
+
+	Node *root;
+	size_t current_size;
+	Compare cmp;
+
+	static void clear(Node *r) {
+		if (!r) return;
+		struct Frame { Node *node; int state; };
+		SimpleStack<Frame> st;
+		st.push({r, 0});
+		while (!st.empty()) {
+			Frame &f = st.top();
+			if (f.state == 0) {
+				f.state = 1;
+				if (f.node->left) st.push({f.node->left, 0});
+			} else if (f.state == 1) {
+				f.state = 2;
+				if (f.node->right) st.push({f.node->right, 0});
+			} else {
+				delete f.node;
+				st.pop();
+			}
+		}
+	}
+
+	static Node* copyTree(Node *src) {
+		if (!src) return nullptr;
+		Node *newRoot = nullptr;
+		try {
+			newRoot = new Node(src->data);
+			struct Frame { Node *s; Node *d; int state; };
+			SimpleStack<Frame> st;
+			st.push({src, newRoot, 0});
+			while (!st.empty()) {
+				Frame &f = st.top();
+				if (f.state == 0) {
+					f.state = 1;
+					if (f.s->left) {
+						Node *child = new Node(f.s->left->data);
+						f.d->left = child;
+						st.push({f.s->left, child, 0});
+					}
+				} else if (f.state == 1) {
+					f.state = 2;
+					if (f.s->right) {
+						Node *child = new Node(f.s->right->data);
+						f.d->right = child;
+						st.push({f.s->right, child, 0});
+					}
+				} else {
+					st.pop();
+				}
+			}
+		} catch (...) {
+			clear(newRoot);
+			throw;
+		}
+		return newRoot;
+	}
+
+	Node* merge(Node *a, Node *b, Log &log) {
+		if (!a) return b;
+		if (!b) return a;
+		if (cmp(a->data, b->data)) {
+			Node *t = a; a = b; b = t;
+		}
+		log.push(a, a->left, a->right, a->dist);
+		a->right = merge(a->right, b, log);
+		if (!a->left || (a->right && a->left->dist < a->right->dist)) {
+			Node *t = a->left;
+			a->left = a->right;
+			a->right = t;
+		}
+		if (a->right) a->dist = a->right->dist + 1;
+		else a->dist = 0;
+		return a;
+	}
+
 public:
-	/**
-	 * @brief default constructor
-	 */
-	priority_queue() {}
+	priority_queue() : root(nullptr), current_size(0), cmp() {}
 
-	/**
-	 * @brief copy constructor
-	 * @param other the priority_queue to be copied
-	 */
-	priority_queue(const priority_queue &other) {}
+	priority_queue(const priority_queue &other)
+		: root(nullptr), current_size(0), cmp(other.cmp) {
+		root = copyTree(other.root);
+		current_size = other.current_size;
+	}
 
-	/**
-	 * @brief deconstructor
-	 */
-	~priority_queue() {}
+	~priority_queue() { clear(root); }
 
-	/**
-	 * @brief Assignment operator
-	 * @param other the priority_queue to be assigned from
-	 * @return a reference to this priority_queue after assignment
-	 */
-	priority_queue &operator=(const priority_queue &other) {}
+	priority_queue &operator=(const priority_queue &other) {
+		if (this == &other) return *this;
+		Node *newRoot = copyTree(other.root);
+		clear(root);
+		root = newRoot;
+		current_size = other.current_size;
+		cmp = other.cmp;
+		return *this;
+	}
 
-	/**
-	 * @brief get the top element of the priority queue.
-	 * @return a reference of the top element.
-	 * @throws container_is_empty if empty() returns true
-	 */
-	const T & top() const {}
+	const T & top() const {
+		if (empty()) throw container_is_empty();
+		return root->data;
+	}
 
-	/**
-	 * @brief push new element to the priority queue.
-	 * @param e the element to be pushed
-	 */
-	void push(const T &e) {}
+	void push(const T &e) {
+		Node *node = new Node(e);
+		Log log;
+		try {
+			root = merge(root, node, log);
+		} catch (...) {
+			log.rollback();
+			delete node;
+			throw runtime_error();
+		}
+		++current_size;
+	}
 
-	/**
-	 * @brief delete the top element from the priority queue.
-	 * @throws container_is_empty if empty() returns true
-	 */
-	void pop() {}
+	void pop() {
+		if (empty()) throw container_is_empty();
+		Node *old = root;
+		Log log;
+		try {
+			root = merge(root->left, root->right, log);
+		} catch (...) {
+			log.rollback();
+			throw runtime_error();
+		}
+		delete old;
+		--current_size;
+	}
 
-	/**
-	 * @brief return the number of elements in the priority queue.
-	 * @return the number of elements.
-	 */
-	size_t size() const {}
+	size_t size() const { return current_size; }
 
-	/**
-	 * @brief check if the container is empty.
-	 * @return true if it is empty, false otherwise.
-	 */
-	bool empty() const {}
+	bool empty() const { return current_size == 0; }
 
-	/**
-	 * @brief merge another priority_queue into this one.
-	 * The other priority_queue will be cleared after merging.
-	 * The complexity is at most O(logn).
-	 * @param other the priority_queue to be merged.
-	 */
-	void merge(priority_queue &other) {}
+	void merge(priority_queue &other) {
+		if (this == &other) return;
+		Log log;
+		try {
+			root = merge(root, other.root, log);
+		} catch (...) {
+			log.rollback();
+			throw runtime_error();
+		}
+		other.root = nullptr;
+		current_size += other.current_size;
+		other.current_size = 0;
+	}
 };
 
 }
